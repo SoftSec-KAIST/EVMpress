@@ -20,6 +20,7 @@ type Type =
   | TyArray of elemType: Type * length: int
   | TyBool
   | TyBytes
+  | TyString
   | TyBytesN of n: int
   | TyMapping of keyType: Type * valueType: Type
   /// offset to the field
@@ -38,6 +39,7 @@ with
       $"{elemTy}[{len}]"
     | TyBool -> "bool"
     | TyBytes -> "bytes"
+    | TyString -> "string"
     | TyMapping (keyType, valueType) ->
       let keyTy = keyType.ToString ()
       let valueTy = valueType.ToString ()

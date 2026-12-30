@@ -158,12 +158,31 @@ module KExpr =
       | _ -> e
     | _ -> e
 
+  let wordIndex = function
+    | KBinOp (_, BinOpType.MUL, KNum (_, n), x)
+    | KBinOp (_, BinOpType.MUL, x, KNum (_, n)) when n.BigValue = 32I -> Some x
+    | KBinOp (_, BinOpType.SHL, x, KNum (_, n)) when n.BigValue = 5I -> Some x
+    | _ -> None
+
   let collectAddOperands e =
     let rec loop e acc =
       match e with
       | KBinOp (_, BinOpType.ADD, e1, e2) -> loop e1 (loop e2 acc)
       | _ -> e :: acc
     loop e []
+
+  /// Collapse successive ABI word advances without losing the original pointer.
+  let normalizeFreeOffset e =
+    match e with
+    | KBinOp (v, BinOpType.ADD, _, _) ->
+      let terms = collectAddOperands e
+      let offsets = terms |> List.choose (function KNum (_, n) -> Some n | _ -> None)
+      match terms |> List.filter isFreePtr with
+      | [ptr] when offsets.Length > 1 && terms.Length = offsets.Length + 1 ->
+        let offset = List.reduce (+) offsets
+        KBinOp (v, BinOpType.ADD, ptr, KNum (None, offset))
+      | _ -> e
+    | _ -> e
 
   let rec tryExtractMPtr e =
     match e with

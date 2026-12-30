@@ -38,9 +38,30 @@ module private SolveCalldataHelper =
       convertToCallSymLoc pubAddr x + convertToCallSymLoc pubAddr y
     | _ -> SymLoc.PlaceHolder
 
+  // Flatten ABI offsets so both (4 + head) + 32 and head + 36 match.
+  let private tryArrayHead pubAddr indexed expr =
+    let terms = KExpr.collectAddOperands expr
+    let offset = terms |> List.sumBy (function KNum (_, n) -> n.BigValue | _ -> 0I)
+    let vars = terms |> List.filter (function KNum _ -> false | _ -> true)
+    let indices, heads = vars |> List.partition (KExpr.wordIndex >> Option.isSome)
+    match heads with
+    | [KBinOp (_, _, KFuncName "msg.data", args)]
+      when offset = 36I && indices.Length = (if indexed then 1 else 0) ->
+      match KExpr.toList args |> List.map KExpr.constantFolding with
+      | [KNum (_, loc)] when loc.BigValue % 32I = 4I ->
+        let head = SymLoc.CLoad (pubAddr, SymLoc.Const loc)
+        Some (TagVarSym (SymLoc.Const (BitVector(4, 256<rt>)) + head))
+      | _ -> None
+    | _ -> None
+
   let handleTagCalldataLoad (solveInfo: SolveInfo) currTagVar locTagVar =
     let kExpr = solveInfo.GetKExprFromTagVar locTagVar
     let pubAddr = getPubAddrFromTagVar locTagVar
+    match tryArrayHead pubAddr true kExpr with
+    | Some array ->
+      solveInfo.AddNewTagVar array
+      solveInfo.AddTag currTagVar array (TagArray (currTagVar, 0))
+    | None -> ()
     match kExpr with
     (*
       phi
@@ -55,6 +76,11 @@ module private SolveCalldataHelper =
         let initialKExpr = solveInfo.GetKExprFromTagVar initialTagVar
         let deltaTagVar = TagVarPublic (pubAddr, phiLoopInfo.Delta)
         let deltaKExpr = solveInfo.GetKExprFromTagVar deltaTagVar
+        match tryArrayHead pubAddr false initialKExpr, deltaKExpr with
+        | Some array, KNum (_, stride) when stride.BigValue = 32I ->
+          solveInfo.AddNewTagVar array
+          solveInfo.AddTag currTagVar array (TagArray (currTagVar, 0))
+        | _ -> ()
         match initialKExpr, deltaKExpr with
         (*
         (*
@@ -107,42 +133,6 @@ module private SolveCalldataHelper =
         | _ -> ()
       | _ -> ()
     (*
-      (0x20 * i) + (cptr + 0x20)
-      => 1d dyn array (calldata)
-    *)
-    | KBinOp (_, BinOpType.ADD,
-              KBinOp (_, BinOpType.MUL, KNum (_, bv_0x20), someIndexExpr),
-              KBinOp (_, BinOpType.ADD, someCPtrExpr, KNum (_, bv_0x20_2)))
-    | KBinOp (_, BinOpType.ADD,
-              KBinOp (_, BinOpType.MUL, someIndexExpr, KNum (_, bv_0x20)),
-              KBinOp (_, BinOpType.ADD, someCPtrExpr, KNum (_, bv_0x20_2)))
-    | KBinOp (_, BinOpType.ADD,
-              KBinOp (_, BinOpType.MUL, KNum (_, bv_0x20), someIndexExpr),
-              KBinOp (_, BinOpType.ADD, KNum (_, bv_0x20_2), someCPtrExpr))
-    | KBinOp (_, BinOpType.ADD,
-              KBinOp (_, BinOpType.MUL, someIndexExpr, KNum (_, bv_0x20)),
-              KBinOp (_, BinOpType.ADD, KNum (_, bv_0x20_2), someCPtrExpr))
-      when BitVector.isEqualTo bv_0x20 0x20
-        && BitVector.isEqualTo bv_0x20_2 0x20
-      ->
-      match someCPtrExpr with
-      | KBinOp (_, BinOpType.ADD, KNum (_, bv_globalLoc), KBinOp (_, _, KFuncName "msg.data", args))
-      | KBinOp (_, BinOpType.ADD, KBinOp (_, _, KFuncName "msg.data", args), KNum (_, bv_globalLoc))
-        when BitVector.isEqualTo bv_globalLoc 0x4 ->
-        let [innerLoc]= KExpr.toList args
-        match KExpr.constantFolding innerLoc with
-        | KNum (_, bv_offset) ->
-          let symLocLoc = SymLoc.Const bv_offset
-          let symLocLocTagVar = TagVarSym symLocLoc
-          let symLocVal = SymLoc.CLoad (pubAddr, symLocLoc)
-          let symLocValTagVar = TagVarSym symLocVal
-          solveInfo.AddNewTagVar symLocLocTagVar
-          solveInfo.AddNewTagVar symLocValTagVar
-          solveInfo.AddTag currTagVar symLocLocTagVar <| TagHasType (TyArray (TyTop, 0))
-          solveInfo.AddEquality currTagVar currTagVar symLocValTagVar
-        | _ -> ()
-      | _ -> ()
-    (*
       cl(const)
       => global prim
     *)
@@ -177,6 +167,14 @@ module private SolveCalldataHelper =
     let srcKExpr = solveInfo.GetKExprFromTagVar srcTagVar
     let lenKExpr = solveInfo.GetKExprFromTagVar lenTagVar
     let pubAddr = getPubAddrFromTagVar dstTagVar
+    match tryArrayHead pubAddr false srcKExpr, KExpr.wordIndex lenKExpr with
+    | Some array, Some (KBinOp (_, _, KFuncName "msg.data", args)) ->
+      match KExpr.toList args with
+      | [basePtr] when TagVarSym (convertToCallSymLoc pubAddr basePtr) = array ->
+        solveInfo.AddNewTagVar array
+        solveInfo.AddTag currTagVar array (TagHasType (TyArray (TyTop, 0)))
+      | _ -> ()
+    | _ -> ()
 
     let fnFixMe () =
       match srcKExpr with
@@ -301,14 +299,8 @@ module private SolveCalldataHelper =
       when KExpr.isFreePtr freeMemPtr
         && BitVector.isEqualTo bv_0x20 0x20 ->
       fnFixMe ()
-      match srcKExpr with
-      | KBinOp (_, BinOpType.ADD,
-                KNum (_, bv_0x20),
-                calldataBaseLoc)
-        when BitVector.isEqualTo bv_0x20 0x20
-        ->
-        let calldataBaseLocSymLoc = convertToCallSymLoc pubAddr calldataBaseLoc
-        let calldataBaseLocSymLocTagVar = TagVarSym calldataBaseLocSymLoc
+      match tryArrayHead pubAddr false srcKExpr with
+      | Some calldataBaseLocSymLocTagVar ->
         let freeMemPtrVar = freeMemPtr |> KExpr.toVar
         let freeMemPtrTagVar = TagVarPublic (pubAddr, freeMemPtrVar)
         match tryGetRootMemVarFromFreePtrTagVar solveInfo freeMemPtrTagVar with

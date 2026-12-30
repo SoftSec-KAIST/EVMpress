@@ -993,11 +993,9 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
           when not <| containsUsedAsArithOperand tags true
             && not <| containsUsedAsRelOperand tags ->
           ty <- Type.meet ty <| TyBool
-        | TagUsedAsHighLevJumpCond
-          when not <| containsUsedAsArithOperand tags true
-            && not <| containsUsedAsRelOperand tags ->
-          ty <- Type.meet ty <| TyBool
+        // A branch alone also tests integers for nonzero.
         | TagStoredAsString -> ty <- Type.meet ty <| TyBytes
+        | TagHash _ -> ty <- Type.meet ty (TyBytesN 32)
         | TagHasType t -> ty <- Type.meet ty t
         | _ -> ()
       let ty = fnPostprocessType ty tags
@@ -1126,7 +1124,12 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
           let symLocElem = SymLoc.CLoad (pubAddr, symLoc)
           let elemTy' = fnGetTypeFromTagVar (TagVarSym symLocElem)
           TyArray (elemTy', len)
-        | TyBytes -> TyBytes
+        | TyBytes ->
+          // ABI encodings coincide. Prefer string only for opaque payloads.
+          let start = symLoc + SymLoc.Const (BitVector(0x20, 256<rt>))
+          match fnGetTypeFromTagVar (TagVarSym (SymLoc.CLoad (pubAddr, start))) with
+          | TyTop | TyBot -> TyString
+          | _ -> TyBytes
         | _ -> TyBot
       | SymLoc.CLoad (pubAddr, SymLoc.Const bv_loc) ->
         (* check if it is used as ptr *)
@@ -1177,10 +1180,13 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
         printfn "Symbolic var: %A -> %A" var ((fnGetTypeFromTags tags).ToString ())
 #endif
         let zeroBv = BitVector(0L, rt)
+        // Packed one-byte storage can be either a flag or a small integer.
+        let hasNumericUse () =
+          tags |> Seq.exists (function
+            | TagUsedInArithOp ((BinOpType.SHR | BinOpType.SHL | BinOpType.DIV), (0 | 1)) -> false
+            | TagUsedInArithOp _ | TagUsedAsRelOperand _ -> true
+            | _ -> false)
         match var with
-        (*
-
-        *)
         (*
           mapping(k => struct{})
         *)
@@ -1274,6 +1280,11 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
           *)
           | SymLoc.BinOp (BinOpType.AND, SymLoc.SLoad (SymLoc.Const slotBv), SymLoc.Const maskBv) ->
             let ty = fnGetTypeFromTags tags
+            let ty =
+              if ty = TyUInt 8 && not maskBv.IsZero
+                 && getOffsetFromBigIntBitmask maskBv.BigValue > 0
+                 && not (hasNumericUse ()) then TyBool
+              else ty
             updateStorageRegion slotBv maskBv ty
           (*
             sload (loc + const)
@@ -1450,6 +1461,13 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
           let lenKExpr = solveInfo.ExpandToKExpr lenVar
           let maybeLen =
             match lenKExpr with
+            | KBinOp (_, BinOpType.ADD, KNum (_, n), KBinOp (_, BinOpType.SUB, a, b))
+            | KBinOp (_, BinOpType.ADD, KBinOp (_, BinOpType.SUB, a, b), KNum (_, n))
+              when KExpr.isFreePtr a && KExpr.isFreePtr b && n.BigValue = 32I -> Some n
+            | KNum (_, n) when n.BigValue <= 32768I -> Some n
+            | KBinOp (_, BinOpType.SUB,
+                      KBinOp (_, BinOpType.ADD, freePtr1, KNum (_, bv_len)),
+                      freePtr2)
             | KBinOp (_, BinOpType.SUB,
                       KBinOp (_, BinOpType.ADD, KNum (_, bv_len), freePtr1),
                       freePtr2)
@@ -1467,6 +1485,8 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
             let upperBoundId = rootFreeMemVar.Identifier
             let currID = memVar |> TagVar.toVar |> fun v -> v.Identifier
             let collectedTags = backwardSliceToGatherFreeMemStoreTags pubAddr currID upperBoundId
+            let heads = ResizeArray<int * KExpr> ()
+            let mutable singleDynamicHead = false
             for memTag in collectedTags do
               match memTag with
               | TagHasFreeMemStore (_, addrTagVar, valueTagVar) ->
@@ -1485,13 +1505,30 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
                   ()
                 | _ -> ()
 #endif
-                match solveInfo.ExpandToKExpr addrTagVar with
+                let addr = solveInfo.ExpandToKExpr addrTagVar |> KExpr.normalizeFreeOffset
+                let recordHead off =
+                  match solveInfo.ExpandToKExpr valueTagVar with
+                  | KBinOp (_, BinOpType.SUB, tail, start) when KExpr.isFreePtr start ->
+                    heads.Add (off, KExpr.normalizeFreeOffset tail)
+                  | _ -> ()
+                match addr with
+                | p when KExpr.isFreePtr p -> recordHead 0
+                | KBinOp (_, BinOpType.ADD, p, KNum (_, n))
+                | KBinOp (_, BinOpType.ADD, KNum (_, n), p)
+                  when KExpr.isFreePtr p && n.BigValue < 32768I && n.BigValue % 32I = 0I ->
+                  recordHead (BitVector.ToInt32 n)
+                | _ -> ()
+                match addr with
                 (*
                   free ptr alone
                   => offset = 0x0
                 *)
                 | KBinOp (_, BinOpType.APP, KFuncName "mload", _) ->
                   let kValue = solveInfo.ExpandToKExpr valueTagVar
+                  match kValue with
+                  | KNum (_, n) when maybeLen.IsNone && BitVector.isEqualTo n 32UL ->
+                    singleDynamicHead <- true
+                  | _ -> ()
                   let valueTagVar = KExpr.toVar kValue |> fun v -> TagVarPublic (pubAddr, v)
                   if isTagVarUsedAsOffset valueTagVar
                      || isKExprUsedAsOffsetForReturn kValue
@@ -1518,9 +1555,7 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
                           KBinOp (_, BinOpType.APP, KFuncName "mload", _),
                           KNum (_, bv_off))
                   when BitVector.isMultipleOfUInt64 bv_off 0x20UL
-                       && (maybeLen.IsNone
-                           || (maybeLen.IsSome
-                               && BitVector.Lt(maybeLen.Value, bv_off).IsTrue))
+                       && (maybeLen |> Option.forall (fun len -> BitVector.Lt(bv_off, len).IsTrue))
                   ->
                   (* 0x289ba1701c2f088cf0faf8b3705246331cb8a839:
                      (root) free mem can be shared in different areas *)
@@ -1692,7 +1727,8 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
                       else
                         let region = fnGetCalldataReturnRegion pubAddr
                         let off = BitVector.ToInt32 bv_off
-                        region[off] <- TyBytes
+                        // A packed storage length alone cannot distinguish string from bytes.
+                        region[off] <- TyString
 
                     (*
                       ...
@@ -1771,8 +1807,38 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
   #endif
                     ()
               | _ -> ()
-          ()
+            // A single dynamic head points to the length word, not an integer result.
+            let payload = fnGetCalldataReturnRegion pubAddr
+            // ABI offsets refer to tails. Their lengths are not extra return values.
+            for first, tail in heads do
+              match tail with
+              | KBinOp (_, BinOpType.ADD, p, KNum (_, n))
+              | KBinOp (_, BinOpType.ADD, KNum (_, n), p)
+                when KExpr.isFreePtr p && n.BigValue > 32I && n.BigValue < 32768I
+                     && n.BigValue % 32I = 0I && maybeLen.IsNone ->
+                let boundary = BitVector.ToInt32 n
+                if first < boundary && payload.ContainsKey boundary then
+                  let ty = payload[boundary]
+                  payload.Remove boundary |> ignore
+                  // Preserve positions even when a head word has no type evidence.
+                  for off in 0 .. 32 .. boundary - 32 do
+                    if not (payload.ContainsKey off) then payload[off] <- TyTop
+                  for off, _ in heads do
+                    if off >= first && off < boundary then
+                      payload[off] <-
+                        match ty with
+                        | TyArray _ when first = off -> ty
+                        // Prefer string for opaque tails, as for a single dynamic result.
+                        | _ -> TyString
+              | _ -> ()
+            if singleDynamicHead && payload.Count = 1 && payload.ContainsKey 32 then
+              match payload[32] with
+              | TyTop | TyUInt 256 | TyBytes -> payload[32] <- TyString
+              | _ -> ()
           let region = fnGetCalldataReturnRegion pubAddr
+          if maybeLen.IsNone && region.Count = 1 then
+            for off in region.Keys |> Seq.toArray do
+              if region[off] = TyBytes then region[off] <- TyString
           if region.Count = 0 then (*fill the region; this can happen due to skipping of constants that were judged as pointer values *)
             let mutable i = 0
             match maybeLen with

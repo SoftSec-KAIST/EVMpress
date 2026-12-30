@@ -16,18 +16,12 @@ module private SolveMemoryHelper =
   let handleMemoryLoad (solveInfo: SolveInfo) currTagVar inMemTagVar addrTagVar =
     let addrKExpr = solveInfo.GetKExprFromTagVar addrTagVar
     let pubAddr = getPubAddrFromTagVar addrTagVar
-    match addrKExpr with
-    (*
-      (0x20 * i) + (0x20 + mptr)
-      =>
-      T[]
-    *)
-    | KBinOp (_, BinOpType.ADD,
-              KBinOp (_, BinOpType.MUL, KNum (_, bv_0x20), KVar _),
-              KBinOp (_, BinOpType.ADD, KNum (_, bv_0x20_2), freeMemPtr))
-      when KExpr.isFreePtr freeMemPtr
-        && BitVector.isEqualTo bv_0x20 0x20 && BitVector.isEqualTo bv_0x20_2 0x20
-      ->
+    let terms = KExpr.collectAddOperands addrKExpr
+    let offset = terms |> List.sumBy (function KNum (_, n) -> n.BigValue | _ -> 0I)
+    let vars = terms |> List.filter (function KNum _ -> false | _ -> true)
+    match vars |> List.partition (KExpr.wordIndex >> Option.isSome) with
+    | [_], [freeMemPtr] when KExpr.isFreePtr freeMemPtr && offset = 32I ->
+      let bv_0x20 = BitVector(32, 256<rt>)
       let freeMemPtrVar = freeMemPtr |> KExpr.toVar
       let freeMemPtrTagVar = TagVarPublic (pubAddr, freeMemPtrVar)
       match tryGetRootMemVarFromFreePtrTagVar solveInfo freeMemPtrTagVar with
@@ -66,20 +60,12 @@ module private SolveMemoryHelper =
         if rootFreeMemVar.Identifier = 5 then
           ()
 #endif
-        let symLocLoc = SymLoc.FreeMemPtr (pubAddr, rootFreeMemId)
-        let symLocVal = SymLoc.MLoad (pubAddr, symLocLoc) (*TODO: overwriting *)
-        let symLocLocTagVar = TagVarSym symLocLoc
-        let symLocValTagVar = TagVarSym symLocVal
-        let valVar = TagVar.toVar valueTagVar
-        let valTagVar = TagVarPublic (pubAddr, valVar)
-        solveInfo.AddNewTagVar valTagVar
-        solveInfo.AddEquality currTagVar symLocValTagVar valTagVar
+        // Record the store here. Only the exact address below determines aliasing.
         let rootFreeMemTagVar = TagVarPublic (pubAddr, rootFreeMemVar)
-        //solveInfo.AddTag currTagVar symLocLocTagVar <| TagHasMemStore (rootFreeMemTagVar, addrTagVar, valueTagVar)
         solveInfo.AddTag currTagVar currTagVar <| TagHasFreeMemStore (rootFreeMemTagVar, addrTagVar, valueTagVar)
     | None -> ()(*TODO*)
 
-    match addrKExpr with
+    match KExpr.normalizeFreeOffset addrKExpr with
     | KBinOp (_, BinOpType.APP, KFuncName "mload", args) ->
       let kFreePtr = addrKExpr
       let tagVar = kFreePtr |> KExpr.toVar |> fun v -> TagVarPublic (pubAddr, v)
@@ -101,8 +87,10 @@ module private SolveMemoryHelper =
         solveInfo.AddEquality currTagVar tagVarVal valueTagVar
         solveInfo.AddTag currTagVar tagVarBaseLoc <| TagHasPtr (tagVarLoc)
         solveInfo.AddTag currTagVar tagVarLoc <| TagPtrBelongsTo (tagVarBaseLoc)
+    | KBinOp (_, BinOpType.ADD, KNum (_, bv_const),
+              ((KBinOp (_, BinOpType.APP, KFuncName "mload", _)) as kFreePtr))
     | KBinOp (_, BinOpType.ADD,
-              ((KBinOp (_, BinOpType.APP, KFuncName "mload", args)) as kFreePtr),
+              ((KBinOp (_, BinOpType.APP, KFuncName "mload", _)) as kFreePtr),
               KNum (_, bv_const)) ->
       let tagVar = kFreePtr |> KExpr.toVar |> fun v -> TagVarPublic (pubAddr, v)
       match tryGetRootMemVarFromFreePtrTagVar solveInfo tagVar with

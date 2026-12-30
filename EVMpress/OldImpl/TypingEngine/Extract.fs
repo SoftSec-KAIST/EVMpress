@@ -583,8 +583,6 @@ let rec extractTagsFromPub (brew: BinaryBrew<EVMFuncUserContext, _>)
             addEquality currTagVar <| TagVarSym absolute
           | _ -> ()
 
-          let ins = brew.Instructions.Find(pp.Address)
-          let insName = ins.Disasm().Split(" ")[0]
           match e with
           (* Def - keccak256 *)
           (* 이 값과 비교했다면, bool이나 address 같은 타입일 수는 없다 *)
@@ -678,7 +676,9 @@ let rec extractTagsFromPub (brew: BinaryBrew<EVMFuncUserContext, _>)
               && bv_1_2.IsOne
               && bv_0x8.BigValue = 0x8
               && bv_1_3.IsOne
-              && insName = "signextend" ->
+              && (match brew.Instructions.TryFind pp.Address with
+                  | Ok ins -> ins.Disasm().Split(" ")[0] = "signextend"
+                  | Error _ -> false) ->
             let rootVar = findRootVar cpState var
             fnAddTagPub rootVar <| TagIsSigned |> ignore
           (* Def - AND *)
