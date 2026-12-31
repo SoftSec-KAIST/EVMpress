@@ -793,6 +793,7 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
   let hdl = brew.BinHandle
   let dataFlowManager = DataFlowManager(hdl)
   let superCFGManager = SuperCFGManager(brew, dataFlowManager, pubBodyAddresses)
+  let mutable gapAsRoots = false
 
   let exprToId = Dictionary ()
   let idToExpr = Dictionary ()
@@ -2291,6 +2292,21 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
         extractTime <- extractTime + sw.ElapsedMilliseconds
         perPubFuncDataFlows[pubAddr] <- funcInfo
         ())
+      // Analyze private entries not covered by any public super CFG.
+      if gapAsRoots then
+        let covered = HashSet<uint64> ()
+        for pubAddr in pubAddrs do
+          let super = superCFGManager.GetSuperCFG pubAddr
+          for v in super.Vertices do
+            covered.Add v.VData.Internals.PPoint.Address |> ignore
+        for privAddr in privAddrs do
+          let usr = brew.Builders[privAddr].Context.UserContext
+          if not (covered.Contains privAddr) && not usr.IsSharedRegion
+             && not usr.IsPublicFunction then
+            let funcInfo = dataFlowManager.GetDataFlowInfo privAddr
+            Extract.extractTagsFromPub brew privAddrs funcInfo privArgRetInfos
+                                       perVarTags varDisjointSet
+            perPubFuncDataFlows[privAddr] <- funcInfo
 #if DEBUG
     printfn "[+] extract tags from public functions: %d ms" extractTime
 #endif
@@ -2377,6 +2393,8 @@ type TypeRecoverer (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
       funcTypes
       |> Seq.filter (fun funcType -> funcType.Addr <> fallbackAddr)
       |> Seq.toList
+
+  member __.GapAsRoots with set (v: bool) = gapAsRoots <- v
 
   member __.Run priv pub fallbackAddr =
     run priv pub fallbackAddr

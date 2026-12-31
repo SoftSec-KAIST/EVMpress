@@ -8,7 +8,6 @@ open EVMpress.Common.Timer
 open B2R2.MiddleEnd.ControlFlowAnalysis
 open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 
-let usesGapCompletion = true
 Console.SetOut (new StreamWriter (Console.OpenStandardOutput (), AutoFlush = false))
 
 let getFuncKindFromContext (ctx: CFGBuildingContext<EVMFuncUserContext, _>) =
@@ -33,12 +32,15 @@ let main argv =
   let inputPath = hexDir + addr + ".hex"
   let outputPath = "temp.json"
 #else
-  let args = argv
+  let args = argv |> Array.filter ((<>) "--no-gap")
   let inputPath = args[0]
   let outputPath = args[1]
 #endif
   let results = Results.Empty
-  let callbackOnPostProcessing = getCallbackOnPostProcessing ()
+  let usesGapCompletion = not (Array.contains "--no-gap" argv)
+  let callbackOnPostProcessing =
+    if usesGapCompletion then getCallbackOnPostProcessing ()
+    else fun _ -> [||]
   let strategy = EVMCFGRecovery(callbackOnPostProcessing)
   let brew, timeForBrew =
     calcTime (fun _ ->
@@ -46,13 +48,6 @@ let main argv =
       |> parseBytecode strategy
       // |> analyzeRecursion strategy
       )
-  (*
-  let brew, timeForGap =
-    calcTime (fun _ ->
-      brew
-      |> if usesGapCompletion then applyGapCompletion strategy
-         else fun brew -> brew)
-  *)
   let timeForGap = 0L
   results.Addr <- extractAddrFromPath inputPath
   results.TimeForCFG <- timeForBrew
@@ -86,6 +81,7 @@ let main argv =
     | _ -> ()
   let testResult, timeForInfer = calcTime (fun _ ->
     let testTypeRec = TypeRec.TypeRecoverer (brew, pubBodyAddrs)
+    testTypeRec.GapAsRoots <- usesGapCompletion
     let testResult = testTypeRec.Run privAddrs pubAddrs None
     testResult)
   results.Types <- testResult
