@@ -15,7 +15,6 @@ open B2R2.BinIR
 open B2R2.BinIR.SSA
 open B2R2.MiddleEnd.ControlFlowAnalysis
 
-/// TODO: Just use SSAEdges directly.
 type FakeCPState = {
   SSAEdges: SSAEdges
 }
@@ -47,14 +46,10 @@ type DataFlowManager (hdl: BinHandle) =
             let dstExpr =
               let inMemVar = { Kind = MemVar; Identifier = -1 }
               let inMem = Var inMemVar
-              (* We add an incoming memory flow for these stmts. Note that
-                 the current lifting logic does not support having incoming
-                 memory flows for returning APP expressions. *)
               let newArgs = inMem :: args
               let argsWithInMem = ExprList newArgs
               BinOp (BinOpType.APP, rt2, FuncName fname, argsWithInMem)
             Def (outMemVar, Store (inMemVar, rt1, addr, dstExpr))
-          (* add an incoming memory flow for external call stmts *)
           | ExternalCall ((BinOp (BinOpType.APP, _, FuncName fname, _)) as e,
                           _, _)
             when fname = "calldatacopy"
@@ -70,8 +65,6 @@ type DataFlowManager (hdl: BinHandle) =
 
   let fn g ep =
     let ssa = ssaFactory.Lift g
-    // let cp = SSAConstantPropagation hdl
-    // let cpState = (cp :> IDataFlowComputable<_, _, _, _>).Compute ssa
     let ssaEdges = SSAEdges(ssa)
     let cpState = { SSAEdges = ssaEdges }
     let info =
@@ -79,13 +72,10 @@ type DataFlowManager (hdl: BinHandle) =
         OriginalCFG = g
         CPState = cpState
         SSACFG = ssa
-        KExprMemo = Dictionary ()
+        SymExprMemo = Dictionary ()
         RootMemMemo = Dictionary () }
     cache[ep] <- info
-    // printfn "Data flow info for %x registered." ep
 
-  /// We compute data-flow information while expanding other CFGs into inter-
-  /// procedural CFGs.
   let makeWorker () = task {
     while true do
       let! (ep, g) = stream.ReceiveAsync ()
@@ -100,64 +90,49 @@ type DataFlowManager (hdl: BinHandle) =
     if not usesMulticore then Array.empty
     else Array.init workerNums (fun _ -> makeWorker ())
 
-  /// Compute a SSA graph of the given CFG, and its data-flow information.
   member _.RegisterCFG addr g =
-    // assert (not <| cache.ContainsKey addr)
     if usesMulticore then
       stream.Post (addr, g) |> ignore
     else
       fn g addr
 
   member this.GetDataFlowInfo addr =
-#if DEBUG
-    // printfn "[+] Waiting for %x" addr
-#endif
+
     if not <| cache.ContainsKey addr then
       failwith ""
-      // fn g addr
       this.GetDataFlowInfo addr
-      // cache[addr]
-      // this.GetDataFlowInfo addr (* Busy-waiting *)
     else
       cache[addr]
 
   member this.GetDataFlowInfo(g, addr) =
-#if DEBUG
-    // printfn "[+] Waiting for %x" addr
-#endif
+
     if not <| cache.ContainsKey addr then
       fn g addr
       cache[addr]
-      // this.GetDataFlowInfo addr (* Busy-waiting *)
     else
       cache[addr]
 
-/// TODO: Comment.
 and PerFuncDataFlowInfo = {
   EntryPoint: Addr
   OriginalCFG: IDiGraph<LowUIRBasicBlock, CFGEdgeKind>
   SSACFG: IDiGraph<SSABasicBlock, CFGEdgeKind>
-  // CP: SSAConstantPropagation
-  // CPState: SSASparseDataFlow.State<ConstantDomain.Lattice>
   CPState: FakeCPState
-  KExprMemo: Dictionary<SSA.Variable, KExpr>
-  /// TODO: Comment.
+  SymExprMemo: Dictionary<SSA.Variable, SymExpr>
   RootMemMemo: Dictionary<int, SSA.Variable option>
 }
 
-/// TODO: Move this into a proper place.
-and KExpr =
-  | KVar of SSA.Variable
-  | KNum of SSA.Variable option * BitVector
-  | KBinOp of SSA.Variable option * BinOpType * KExpr * KExpr
-  | KRelOp of SSA.Variable option * RelOpType * KExpr * KExpr
-  | KUnOp of SSA.Variable option * UnOpType * KExpr
-  | KCast of SSA.Variable option * CastKind * KExpr
-  | KLoad of SSA.Variable option * memVar: SSA.Variable * addr: KExpr
-  | KStore of SSA.Variable option * memVar: SSA.Variable * addr: KExpr * value: KExpr
-  | KExtract of SSA.Variable option * KExpr
-  | KIte of SSA.Variable option * KExpr * KExpr * KExpr
-  | KFuncName of string
-  | KExprList of SSA.Variable option * KExpr list
-  | KUndefined of SSA.Variable option * string
-  | KNil
+and SymExpr =
+  | SymVar of SSA.Variable
+  | SymNum of SSA.Variable option * BitVector
+  | SymBinOp of SSA.Variable option * BinOpType * SymExpr * SymExpr
+  | SymRelOp of SSA.Variable option * RelOpType * SymExpr * SymExpr
+  | SymUnOp of SSA.Variable option * UnOpType * SymExpr
+  | SymCast of SSA.Variable option * CastKind * SymExpr
+  | SymLoad of SSA.Variable option * memVar: SSA.Variable * addr: SymExpr
+  | SymStore of SSA.Variable option * memVar: SSA.Variable * addr: SymExpr * value: SymExpr
+  | SymExtract of SSA.Variable option * SymExpr
+  | SymIte of SSA.Variable option * SymExpr * SymExpr * SymExpr
+  | SymFuncName of string
+  | SymExprList of SSA.Variable option * SymExpr list
+  | SymUndefined of SSA.Variable option * string
+  | SymNil

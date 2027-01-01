@@ -9,8 +9,6 @@ open TypeRecTypes
 type Results = {
   mutable Addr: string
 
-  /// Addr to func kind.
-  /// e.g. "0x3ab" -> "pub" | "priv" | "shared"
   Funcs: Dictionary<string, string>
 
   mutable TimeForCFG: int64

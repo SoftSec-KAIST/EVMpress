@@ -8,7 +8,7 @@ let convertHexStrToByteArray (hex: string) =
   let hexLen = hex.Length
   assert (hexLen % 2 = 0)
   let byteCount = hex.Length / 2
-  [0 .. byteCount - 1] // inclusive range
+  [0 .. byteCount - 1]
   |> Seq.map (fun i ->
     let byteStr = hex.Substring(i * 2, 2)
     let byte = Convert.ToByte(byteStr, 16)

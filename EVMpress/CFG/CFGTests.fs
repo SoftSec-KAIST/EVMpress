@@ -19,5 +19,3 @@ let testBrew (brew: EVMBinaryBrew) =
         | false -> "priv_"
     let funcName = prefix + addr.ToString("x")
     printfn "Function: %s" funcName
-    // printfn "Function at %x: isSharedRegion=%b, isPublicFunction=%b" addr isSharedRegion isPublicFunction
-

@@ -14,7 +14,6 @@ open B2R2.MiddleEnd.ControlFlowAnalysis.Strategies
 open B2R2.MiddleEnd.BinGraph
 open B2R2.MiddleEnd.ControlFlowGraph
 
-/// Given a path to a bytecode file, this function parses the bytecode
 let parseBytecode strategy (path: string) =
   let isa = ISA Architecture.EVM
   let hdl = BinHandle (path, isa)
@@ -34,7 +33,6 @@ let private getCoveredRanges (builders: ICFGBuildable<_, _>[]) =
         let vData = v.VData.Internals
         let s, e = vData.Range.Min, vData.Range.Max
         let pair = (s, e)
-        (* Handle when the same key exists (e.g. due to split of a block) *)
         if ranges.ContainsKey s then
           let (_prevS, prevE)= ranges[s]
           if prevE >= e then ()
@@ -58,7 +56,6 @@ let private getUncoveredRanges (hdl: BinHandle) builders =
   let ranges = getCoveredRanges builders
   let uncoveredRanges = SortedList ()
   let bytecodeLength = hdl.File.RawBytes.Length |> uint64
-  (* calculate uncovered ranges *)
   let mutable i = 0
   while i < ranges.Count - 2 do
     let (s1, e1), (s2, e2) =
@@ -78,10 +75,8 @@ let private getUncoveredRanges (hdl: BinHandle) builders =
   | _ -> ()
   uncoveredRanges
 
-let private OpcodeJUMPDEST = 0x5buy (* JUMPDEST opcode *)
+let private OpcodeJUMPDEST = 0x5buy
 
-/// Finds the least upper bound key in a sorted list for a given key.
-/// Returns None if no such key exists.
 let private findLeastUpperBoundKey key (sortedList: SortedList<_, _>) =
   let mutable low = 0
   let mutable high = sortedList.Count - 1
@@ -98,11 +93,8 @@ let private findLeastUpperBoundKey key (sortedList: SortedList<_, _>) =
 
 let isUnlikelyValidEntryPoint (inss: IInstruction list) =
   let inss = inss |> List.toArray
-  (* JUMPDEST; JUMPDEST *)
   if inss.Length >= 2 && inss[0].IsNop && inss[1].IsNop then true
-  (* JUMPDEST; JUMP *)
   elif inss.Length >= 2 && inss[0].IsNop && inss[1].IsBranch then true
-  (* JUMPDEST; STOP *)
   elif inss.Length >= 2 && inss[0].IsNop && inss[1].IsExit then true
   else false
 
@@ -112,7 +104,6 @@ let tryParseSingleBBL (bblFactory: BBLFactory) addr =
 let getCallbackOnPostProcessing () =
   let mutable currMinAddr = 0UL
   let rec callbackOnPostProcessing (builders: ICFGBuildable<_, _>[]) =
-    (* TODO: Optimize. *)
     let anyBuilder = builders |> Array.head
     let anyContext = anyBuilder.Context
     let hdl = anyContext.BinHandle
@@ -122,13 +113,11 @@ let getCallbackOnPostProcessing () =
     | None -> [||]
     | Some minAddr ->
       let b = hdl.File.RawBytes[int minAddr]
-      if b <> OpcodeJUMPDEST then [||] (* maybe end of code? *)
+      if b <> OpcodeJUMPDEST then [||]
       else
-        (* Parse a single BBL, and decide if it is a valid entry point of a
-           function. *)
         match tryParseSingleBBL bblFactory minAddr with
         | Error _e -> [||]
-        | Ok bbl when isUnlikelyValidEntryPoint bbl -> (* Skip this BBL. *)
+        | Ok bbl when isUnlikelyValidEntryPoint bbl ->
           let lastIns = bbl |> List.last
           let nextAddr = lastIns.Address + uint64 lastIns.Length
           currMinAddr <- nextAddr
@@ -157,7 +146,7 @@ let predictGeneration (publicBuilders: ICFGBuildable<_, _>[]) =
       if entryNode.VData.Internals.Disassemblies.Length = 3 &&
          entryNode.VData.Internals.Disassemblies[0] = "jumpdest" &&
          entryNode.VData.Internals.Disassemblies[1].StartsWith "push" &&
-         entryNode.VData.Internals.Disassemblies[2] = "jump" then (* via-IR *)
+         entryNode.VData.Internals.Disassemblies[2] = "jump" then
         let succs = context.CFG.GetSuccs entryNode
         Array.append succs [| entryNode |]
       else
@@ -211,7 +200,6 @@ let pruneUnreachableNodes (g: IDiGraph<LowUIRBasicBlock, _>) =
     if not <| reachable.Contains v then
       g.RemoveVertex v |> ignore
 
-///
 let collectPublicFunctionBodies (brew: BinaryBrew<EVMFuncUserContext, _>) =
   for bld in brew.Builders.Values do
     let g = bld.Context.CFG
@@ -250,9 +238,8 @@ let collectPublicFunctionBodies (brew: BinaryBrew<EVMFuncUserContext, _>) =
           if not hasArgPreparer then
             callNodes[0]
           elif callNodes.Length = 1 then
-            (* only body exists: 0x0601ec5350b48fe2c3f421ea42915d16df108d27 *)
             callNodes[0]
-          elif callNodes.Length < 2 then (* Oops. *)
+          elif callNodes.Length < 2 then
             null
           else
             callNodes[1]
@@ -262,5 +249,4 @@ let collectPublicFunctionBodies (brew: BinaryBrew<EVMFuncUserContext, _>) =
           bodyAddrs.Add addr |> ignore
   bodyAddrs
 
-///
 let buildSuperCFG = ()

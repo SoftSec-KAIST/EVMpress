@@ -1,5 +1,4 @@
-﻿/// TODO: Can be moved to B2R2.Collections
-namespace EVMpress.Utils
+﻿namespace EVMpress.Utils
 
 open System.Collections.Generic
 
@@ -11,10 +10,10 @@ type DisjointSet<'T when 'T: equality> () =
       match parent.TryGetValue x with
       | true, p when p <> x ->
         let root = find p
-        parent[x] <- root // Path compression.
+        parent[x] <- root
         root
       | true, p -> p
-      | _ -> (* Newly add one. *)
+      | _ ->
         parent[x] <- x
         rank[x] <- 0
         x

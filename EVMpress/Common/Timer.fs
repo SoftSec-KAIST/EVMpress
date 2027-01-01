@@ -8,4 +8,3 @@ let calcTime<'Ret> (fn: unit -> 'Ret) =
   printfn "[*] Elapsed time: %A" sw.Elapsed
 #endif
   result, sw.ElapsedMilliseconds
-

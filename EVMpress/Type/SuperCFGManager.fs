@@ -33,8 +33,6 @@ module private SuperCFGManagerLogics =
     let data = LowUIRBasicBlock.CreateRegular (liftedInss, pp)
     data
 
-  /// Filters out exits that have improper stack unwinding. Note that the given
-  /// super CFG is different from its original CFG, as it has been modified.
   let handleImproperExits (ctx: CFGBuildingContext<EVMFuncUserContext, _>)
                           (super: IDiGraph<_, _>) =
     ()
@@ -56,14 +54,12 @@ module private SuperCFGManagerLogics =
       dst.AddEdge(srcInDst, dstInDst, e.Label) |> ignore
     rootInDst, exitsInDst
 
-  /// Collects return nodes from the given exit vertices of a super CFG.
-  /// Note that they are not abstract vertices, as they are in a super CFG.
   let collectReturnNodes (exits: IVertex<LowUIRBasicBlock>[]) =
     assert (exits |> Array.forall (fun v -> not v.VData.Internals.IsAbstract))
     exits
     |> Array.filter (fun v ->
       let lastIns = v.VData.Internals.LastInstruction
-      if lastIns.IsExit then false (* Filter out transaction terminators. *)
+      if lastIns.IsExit then false
       elif lastIns.IsBranch then true
       else Terminator.impossible ())
 
@@ -134,7 +130,7 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
       for stackOffset, _exeCtxs in perStackOffsetExeCtxs do
         let succEdges = g.GetSuccEdges v
         match abnormalMap.TryFind v with
-        | _ when Array.isEmpty succEdges && doesBranch -> (* Return node. *)
+        | _ when Array.isEmpty succEdges && doesBranch ->
           let returnStackOffset =
             match usrCtx.StackPointerDiff with
             | None -> 0UL
@@ -147,9 +143,8 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
             let virtualVInSuper = getVirtualTerminatorVertexInSuper v stackOffset
             super.AddEdge(vInSuper, virtualVInSuper, CFGEdgeKind.UnknownEdge)
             |> ignore
-        | Some AbnormalReturning when false -> (* FIXME *)
+        | Some AbnormalReturning when false ->
           assert Array.isEmpty succEdges
-          (* Connect this to a virtual node that contains a terminator only. *)
           let vInSuper = getVertexInSuper v stackOffset
           let virtualVInSuper = getVirtualTerminatorVertexInSuper v stackOffset
           super.AddEdge(vInSuper, virtualVInSuper, CFGEdgeKind.UnknownEdge)
@@ -165,14 +160,10 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
               | true, exeCtxs ->
                 exeCtxs
                 |> Seq.exists (fun tag -> tag.StackOffset = succStackOffset)
-              (* TODO: More safe way? *)
               | false, _ -> false)
           let vInSuper = getVertexInSuper v stackOffset
           if Array.isEmpty possibleSuccEdges
              && not <| Array.isEmpty succEdges then
-            (* 0x000000000000631c681c13c8285ed5a3bc5a754a:
-               20ca -> [1ff0] -> 2020; back edge not executed due to explosion
-               prevention. *)
             let vInSuper = getVertexInSuper v stackOffset
             let virtualVInSuper = getVirtualTerminatorVertexInSuper v stackOffset
             super.AddEdge(vInSuper, virtualVInSuper, CFGEdgeKind.UnknownEdge)
@@ -205,7 +196,7 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
           let calleeCtx = calleeBuilder.Context
           match v.VData.Internals.AbstractContent.ReturningStatus with
           | NotNoRet -> true
-          | NoRet when calleeCtx.NonReturningStatus = NotNoRet -> (* Changed *)
+          | NoRet when calleeCtx.NonReturningStatus = NotNoRet ->
             if v.VData.Internals.PPoint.Address = entryPoint then
               abnormalExits.Add (v, AbnormalAbstract)
               false
@@ -225,7 +216,7 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
             let outSP = BitVector.ToUInt64 vertexOutSP
             let vertexStackOffset = outSP - Constants.InitialStackPointer
             match stackPointerDiff with
-            | None -> (* It is a no-ret func, but some abnormal nodes exist. *)
+            | None ->
               abnormalExits.Add (returnVertex, AbnormalReturning)
             | Some diff ->
               if vertexStackOffset <> diff then
@@ -235,7 +226,6 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
                 abnormalExits.Add (returnVertex, AbnormalReturning)
           | _ -> Terminator.impossible ()
     abnormalExits
-
 
   let rec traverse (visited: HashSet<_>) (super: IDiGraph<_, _>) vs =
     match vs with
@@ -247,8 +237,6 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
         else acc) vs
       traverse visited super vs
 
-  /// Removes unreachable vertices from the root node. Unreachable vertices can
-  /// be caused by removal of nodes due to mutual recursive calls.
   let rec removeUnreachables (super: IDiGraph<LowUIRBasicBlock, _>) =
     let visited = HashSet ()
     let root = super.SingleRoot
@@ -258,10 +246,6 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
       if not <| visited.Contains v then
         super.RemoveVertex v |> ignore
 
-  /// Computes the super CFG for the given builder. We take a strategy of
-  /// minimizing the number of contexts by merging similar contexts and
-  /// removing unnecessary contexts.
-  /// TODO: Check stack pointer inconsistency.
   let rec computeSuperCFG visited
                           (ctx: CFGBuildingContext<EVMFuncUserContext, _>) =
     let visited = Set.add ctx.FunctionAddress visited
@@ -298,29 +282,21 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
           super.AddEdge(pred, newVertex, CFGEdgeKind.UnknownEdge) |> ignore
       else
         let superCallee = getSuperCFG visited calleeBuilder
-        (* 1. Collect information before removing the abstract vertex. *)
-        (* 2. Remove it *)
         super.RemoveVertex absV |> ignore
-        (* 3. Add the callee's vertices and edges. *)
         let calleeEntryNode, calleeExitNodes = copyGraphTo superCallee super
-        (* 4. Connect edges -- from (callee) exits to successors *)
         let calleeExitNodes = collectReturnNodes calleeExitNodes
         let calleeCtx = calleeBuilder.Context
         let calleeUsrCtx = calleeCtx.UserContext
-        if Option.isNone calleeUsrCtx.StackPointerDiff then () (* No return. *)
-        elif Array.isEmpty succsOfAbsV then () (* Optimized code. *)
+        if Option.isNone calleeUsrCtx.StackPointerDiff then ()
+        elif Array.isEmpty succsOfAbsV then ()
         else
           assert (calleeCtx.NonReturningStatus.IsNotNoRet)
           let succ = succsOfAbsV |> Array.exactlyOne
           if calleeExitNodes.Length = 0 then
-            (* It was originally a returning function, but for some reason (e.g.
-               vertex filtering due to recursive call) it became a non-returning
-               function, so we do not connect to the successor. *)
             ()
           else
           for calleeExitNode in calleeExitNodes do
             super.AddEdge(calleeExitNode, succ, CFGEdgeKind.RetEdge) |> ignore
-        (* 5. Connect edges -- from predecessors to (callee) entry node *)
         for pred in predsOfAbsV do
           super.AddEdge(pred, calleeEntryNode, CFGEdgeKind.CallEdge) |> ignore
     assert hasNoAbsVertex super
@@ -348,4 +324,3 @@ type SuperCFGManager (brew: BinaryBrew<EVMFuncUserContext, DummyContext>,
     match superCFGCache.TryGetValue addr with
     | true, g -> g
     | false, _ -> failwith ""
-

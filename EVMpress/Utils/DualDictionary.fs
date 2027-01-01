@@ -27,7 +27,6 @@ type DualDictionary<'K1, 'K2, 'V
     | true, innerDict -> innerDict[key2]
     | false, _ -> failwith "Key not found"
 
-  /// This method will overwrite the value if the key already exists.
   member __.Add (key1: 'K1) (key2: 'K2) (value: 'V) =
     match dict.TryGetValue key1 with
     | true, innerDict ->
@@ -56,4 +55,3 @@ type DualDictionary<'K1, 'K2, 'V
   member __.Clear () = dict.Clear ()
 
   member __.HasFirstKey (key1: 'K1) = dict.ContainsKey key1
-
